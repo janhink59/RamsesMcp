@@ -1,23 +1,47 @@
-execute dropni 'mcp_filter_review_list'
+execute dropni 'mcp_select_mcp_select'
 GO
-create procedure mcp_filter_review_list
-	@free_text varchar(max)='',
-	@top_n int=0
-as
+/*
+	Nástroj pro získání dostupných selectů.
+	Vrací pouze sloupce relevantní pro rozhodování LLM (šetří tokeny).
+	Po doplnění sloupců title/keywords do dbo.mcp_select lze přidat ms.title do SELECTu.
+*/
+CREATE PROCEDURE mcp_select_mcp_select
+	@free_text NVARCHAR(4000) = N'',
+	@top_n     INT = 20
+AS
+BEGIN
+	SET NOCOUNT ON;
 
+	SET @free_text = LTRIM(RTRIM(ISNULL(@free_text, N'')));
+	IF ISNULL(@top_n, 0) < 1
+	BEGIN
+		SET @top_n = 20;
+	END
 
-select r.crr_review, r.name
-	,coalesce(ru.right_revedit,0) right_revedit
-	,te.name rev_stat_info
-from dbsession s
-	join crr_review r on r.organization=s.organization
-	left outer join review_user ru on ru.crr_review=r.crr_review and ru.ramses_user=s.ramses_user
-	left outer join v_tabvalue_explain te on te.tabname='crr_review'
-		and te.colname='rev_stat'
-		and te.value=r.rev_stat
-where s.spid=@@spid
-return
-GO
---debuglogin 'hink'
---execute mcp_filter_review_list
+	-- Prázdný dotaz: vrátíme seznam všech dostupných výběrů bez volání FREETEXTTABLE
+	IF @free_text = N''
+	BEGIN
+		SELECT TOP (@top_n)
+			ms.select_code,
+			ms.[description],
+			ms.use_free_text,
+			ms.free_text_description,
+			0 AS [rank]
+		FROM dbo.mcp_select AS ms
+		ORDER BY ms.select_code ASC;
+		RETURN;
+	END
+
+	-- Fulltextové vyhledávání nad všemi indexovanými sloupci tabulky dbo.mcp_select
+	SELECT TOP (@top_n)
+		ms.select_code,
+		ms.[description],
+		ms.use_free_text,
+		ms.free_text_description,
+		ft.[RANK] AS [rank]
+	FROM dbo.mcp_select AS ms
+	INNER JOIN FREETEXTTABLE(dbo.mcp_select, *, @free_text) AS ft
+		ON ft.[KEY] = ms.select_code
+	ORDER BY ft.[RANK] DESC, ms.select_code ASC;
+END;
 GO

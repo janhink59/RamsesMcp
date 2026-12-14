@@ -15,7 +15,7 @@ execute p_create_fulltext_index 'mcp_scenario','
 title,
 intent,
 when_to_use,
-keywords,instructions'
+keywords'
 ,@force=1
 
 execute p_create_fulltext_index 'mcp_select','
@@ -35,6 +35,6 @@ GO
 -- Fulltextové indexy na tøídách aktiv
 execute p_create_missing_column 'l_ast_cls','fulltext_key','int identity not null'
 execute sp_create_index 'l_ast_cls','fulltext_key','fulltext_key','unique'
-execute p_create_fulltext_index 'l_ast_cls','name','fulltext_key'
-execute p_create_fulltext_index 'crp_ast_cls','name'
+execute p_create_fulltext_index 'l_ast_cls','name','fulltext_key',@force=1
+execute p_create_fulltext_index 'crp_ast_cls','name',@force=1
 GO

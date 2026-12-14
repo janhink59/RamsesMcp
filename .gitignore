@@ -2,3 +2,4 @@ www/config.php
 --*
 fillup_*.sql
 rcfg_*
+temp/

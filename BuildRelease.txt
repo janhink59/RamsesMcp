@@ -1,0 +1,7 @@
+include=sql/build_list.txt
+output=temp/php_00.txt
+limit=380000
+exclude=www/rcfg_*
+www/*.php
+www/*/*.php
+

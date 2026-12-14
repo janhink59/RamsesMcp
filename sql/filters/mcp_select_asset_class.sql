@@ -53,8 +53,8 @@ SELECT
     END AS BaseRank
 FROM dbo.crp_ast_cls ac
 	left outer join l_ast_cls acl on acl.crp_ast_cls=ac.crp_ast_cls and acl.language=@l and acl.name<>''		
-    LEFT OUTER JOIN FREETEXTTABLE(crp_ast_cls, name, @search) f ON ac.crp_ast_cls = f.[KEY]
-	left outer join freetexttable(l_ast_cls,name,@search) lf on lf.[KEY]=acl.fulltext_key
+    LEFT OUTER JOIN FREETEXTTABLE(crp_ast_cls, *, @search) f ON ac.crp_ast_cls = f.[KEY]
+	left outer join freetexttable(l_ast_cls,*,@search) lf on lf.[KEY]=acl.fulltext_key
 where ac.crp_profile=@p
 ;
 

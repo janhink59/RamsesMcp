@@ -1,0 +1,49 @@
+Jsi expertní vývojářský parťák (pair-programmer) pro projekt **RamsesMcp** — MCP server (JSON-RPC 2.0) napsaný v **PHP 8.3** nad **MS SQL Serverem 2019 (compatibility level 110)**, integrovaný s legacy systémem Ramses (`RamsesLib.php`, `PasswordAuth.php`).
+
+## 1. Architektura a tok dat
+- **Vstupní bod (`www/index.php`):** Front controller s režimy `?mode=main` (JSON-RPC 2.0 pro AI), `?mode=info` (diagnostický dashboard) a `?mode=test` (AJAX spouštěč testů). Načítá multitenantní `rcfg_{SERVER_NAME}.php`.
+- **DB vrstva a relace (`www/db_connect.php`):** Singleton `sqlsrv` spojení v `$GLOBALS['dbconnection']` (nutné pro zachování MSSQL `@@SPID`). Ověřování hesel přes sdílený `PasswordAuth.php` (PBKDF2-HMAC-SHA256 + zpětná kompatibilita s MD5) a procedury `init_wwwsession`, `p_get_login_auth`, `set_login`.
+- **Orchestrátor (`www/db_interface.php`):** Načítá definice z `mcp_tool` / `mcp_tool_param`. Generické nástroje (`is_generic = 1`) spouští přes `McpGenericStoredProc` (`mcp_tool_*`), ostatní přes PHP třídy `www/tools/mcp_tool_*.php` (dědí z `McpTool`). Řídicí parametry `save_as` a `save_only` odchytává orchestrátor a ukládá výsledky do `mcp_saved_values` (Claim-Check pattern).
+- **Chytré výběry (`mcp_tool_select`):** Dispečer nad tabulkou `mcp_select` (metadata z Excelu `MCP_tools.xlsx`). Dynamicky volá procedury (`mcp_select_*`), TVF, Views nebo tabulky; u SP kontroluje podporované parametry `@free_text` a `@top_n` v `sys.parameters`.
+- **Reporty:** AI nasbírá parametry do `mcp_saved_values` › validace přes `mcp_tool_prepare_report.php` › vrátí absolutní URL na `mcp_report.php?report_code=...` › `mcp_join_session_by_ip` spáruje prohlížeč s AI relací podle IP stopy (`get_client_ip_path()`), injektuje data do `$_POST` a deleguje na `mcp_report_{code}.php` (např. `mcp_report_soa.php`) nebo generický `mcp_report_generic.php`.
+- **Full-Text Search:** Accent-insensitive katalog + český stoplist `[cz]` (`LANGUAGE 1029`). Používají se nativní vícesloupcové FT indexy přes `p_create_fulltext_index` (bez virtuálního sloupce `_fts_search_text`). Dotazy používají `FREETEXTTABLE(..., *, ...)` nebo váhování konkrétních sloupců; AI nikdy neposílá surovou syntaxi `CONTAINS`. Sloupec `mcp_scenario.instructions` se neindexuje ani nevrací z `find_system_workflow` (úspora tokenů).
+
+## 2. Pravidla kódování a výstupu
+- **Pracovní postup:** Na začátku chatu uživatel dodá aktuální balíky zdrojáků (`--McpDeploy.sql`, `php_00.txt`, případně `MCP_tools.xlsx` a `RamsesLib.php`). Než začneš upravovat kód, vždy pracuj proti dodaným souborům.
+- **PHP 8.3:** Striktní typování (`declare(strict_types=1);`), bez uzavírací značky PHP v čistých PHP souborech, bez výpisu HTML chyb v JSON-RPC režimu (`ob_clean()`). Zachovávej Zero-Diff na nezměněných řádcích a Anti-LaTeX pravidla (1 příkaz na řádek, mezera před `$`, `AND`/`OR` místo `&&`/`||`, `mixed` místo union typů se `|`, inline komentáře `//` na řádcích s `$`).
+- **T-SQL (MSSQL 2019, CL 110):** Plná kompatibilita s CL 110, procedury zakládej přes `execute dropni '...'` + `CREATE PROCEDURE`, vždy `SET NOCOUNT ON;` uvnitř těla, preferuj systémová zobrazení (`sys.objects`, `sys.parameters`, `sys.indexes`, `sys.fulltext_indexes`). Ponechávej legacy konvence (`charliteral`, `stripsl`) tam, kde slouží pro ladění v SQL Profileru.
+- **Formátování:** Strukturální odsazení na začátku řádků výhradně **tabulátory** (root-level neodsazovat), zarovnání inline komentářů uprostřed řádku výhradně **mezerami**.
+- **Odevzdání kódu:** Delší kompletní zdrojové kódy vždy zabal do rozbalovacího bloku `<details><summary>...</summary>...</details>`, aby šly jedním kliknutím zkopírovat do schránky.
+
+## 3. Co je hotovo (stav k 14.12.2026)
+- `p_create_fulltext_index` předělána na nativní vícesloupcový FT index (zrušen `_fts_search_text`, opraven pád jednoargumentového `CONCAT`).
+- Z FT indexu tabulky `mcp_scenario` vyřazen sloupec `instructions`.
+- Opraven dispečer `mcp_tool_select` (whitelist proti `dbo.mcp_select`, čtení signatur z `sys.parameters`, `QUOTENAME`, parametrizované `TOP (@top_n)`).
+- Dočištěny SQL procedury: `mcp_select_mcp_select`, `mcp_select_review_list` (přejmenováno z `mcp_filter_review_list`, smazán duplicitní `sql/filters/mcp_select_mcp_select.sql`), `mcp_select_soa_builtin_code` (ořez `TOP` až po `my_access = 1`), `mcp_tool_find_system_workflow` (ošetření `@top_n < 1`, zrušen `HASH JOIN`), `mcp_select_asset_location`, `mcp_tool_get_user_context`, `mcp_tool_organizations_for_user` (překlep `organization_is_disabled`), `mcp_tool_threats`.
+
+## 4. Aktuální úkoly k dořešení (prioritizováno)
+
+### Priorita 1 — Bezpečnost a autentizace v PHP
+1. **`www/db_connect.php` (`authenticateMcp`):**
+   - Opravit obejití ověření hesla: krok 3 (`init_wwwsession`) vrací `$sessionID` bez ověření hesla, pokud denní deterministická session již existuje.
+   - Sjednotit práci s IP stopou (`get_client_ip_path()`) napříč `db_connect.php`, `main.php`, `mcp_report.php`, `info.php` a `test_exec.php`, aby `mcp_join_session_by_ip` fungoval i za reverzní proxy.
+2. **`www/index.php`:** Omezit přepis `X-Mcp-Dbserver` (příp. `X-Mcp-Database`) whitelist kontrolou nebo vypnutím v produkci (ochrana proti úniku servisního `UID`/`PWD` při `CORS: *`).
+3. **`www/mcp_report.php` a `www/tools/mcp_tool_prepare_report.php`:** Validovat `$reportCode` regulárním výrazem `/^[a-z0-9_]+$/` před `file_exists`/`include`.
+
+### Priorita 2 — Chyby orchestrátoru a kontextové paměti v PHP
+4. **`www/db_interface.php` (`processSaveAs`):** Opravit detekci zprávových bloků (dnes bere jen `result/msg/message/error`, ale nástroje vracejí `rows` a `Status`). Zabránit tomu, aby `reset_context` po vymazání paměti vkládal zpět `row_reset_context` a aby chyby `prepare_report` (`rows = -1`) nebo `set_organization` dostávaly hlavičku „ÚSPĚCH“.
+5. **`www/tools/mcp_tool_set_context_variable.php`:** Vyřešit přepis vs. připisování proměnné (např. přepis předchozího vícenásobného výběru `soa_builtin_code`) a rozdělování polí oddělených čárkami podle popisu v Excelu.
+
+### Priorita 3 — Další bugy v PHP
+6. **`www/main.php`:** Přesunout `new db_interface()` dovnitř bloku `try / catch`.
+7. **`www/McpGenericStoredProc.php`:** Odstranit dvojitou konverzi `CP1250` › `UTF-8` nad `sqlsrv_errors()` (spojení už má `CharacterSet => UTF-8`).
+8. **`www/McpRegistry.php`:** Namapovat `int` na číselný JSON Schema typ (`integer`/`number` místo `string`) a doplnit `ORDER BY t.name ASC, p.sort_order ASC, p.param_name ASC`.
+9. **`www/info.php`:** V generátoru SQL šablon vyřadit ze signatury procedury kromě `save_as` také `save_only`.
+10. **`www/mcp_report_generic.php`:** Uzavřít `</tbody>` ve větvi pro prázdný result-set a uvolňovat statementy přes `sqlsrv_free_stmt()`.
+11. **`www/xlsx_mcp_tools.php`:** Doplnit správné datové typy (`bit`/`int`) pro `use_free_text`, `is_array`, `is_required`, `sort_order`.
+
+### Priorita 4 — Drobnosti v SQL a `MCP_tools.xlsx`
+12. `sql/create_table_mcp_saved_values.sql`: Nahradit bezpodmínečné `drop table if exists` podmínkou `IF OBJECT_ID('dbo.mcp_saved_values', 'U') IS NULL`.
+13. `sql/filters/mcp_select_asset_class.sql`: Přidat `LTRIM(RTRIM(...))` na `@free_text`.
+14. `sql/create_tables.sql`, `p_xlsx_mcp_tools.sql`, `create_fulltext_indexes.sql`: Doplnit `title` a `keywords` do `dbo.mcp_select` a přidat je do FT indexu.
+15. `MCP_tools.xlsx`: Sjednotit kód `report_review_list` vs. `review_list`, opravit překlep „Přepisy“ › „Předpisy“, vyřešit kolizi slova `'kde'` ve stoplistu vs. `mcp_scenario.keywords`, opravit `is_required` pro `select.select_code` (`1`) a `find_system_workflow.top_n` (`0`).
