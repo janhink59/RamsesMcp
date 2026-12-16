@@ -3,10 +3,15 @@ declare(strict_types=1);
 
 /**
  * RamsesMcp - info.php (Diagnostický Dashboard)
+ * Verze: 2.1 (16.12.2026)
  *
  * ARCHITEKTONICKÝ KONTEXT (PRO AI):
  * Toto je vizuální diagnostické rozhraní (UI) pro vývojáře. Není součástí
  * standardní JSON-RPC komunikace s AI modely. Vykresluje HTML, nikoliv JSON.
+ *
+ * ZMĚNY:
+ * 16.12.2026 - V generátoru SQL šablon přidáno mapování bigint -> BIGINT a vyřazen
+ *              řídicí parametr save_only ze signatury procedury.
  *
  * PŘEDPOKLADY BĚHU:
  * Soubor je volán výhradně skrze index.php (v režimu ?mode=info), který
@@ -288,7 +293,7 @@ if (!empty($ollamaUrl)) {
 												
 												// Generování deklarace parametrů s typováním a zarovnanými komentáři včetně titulků
 												if (!empty($params[$tName])) {
-													$validParams = array_values(array_filter($params[$tName], fn($p) => $p['param_name'] !== 'save_as'));
+													$validParams = array_values( array_filter( $params[$tName], fn( $p ) => $p['param_name'] !== 'save_as' AND $p['param_name'] !== 'save_only' ) ); // Vyřazení řídicích parametrů orchestrátoru
 													
 													if (!empty($validParams)) {
 														$maxDeclLen = 0;
@@ -298,12 +303,14 @@ if (!empty($ollamaUrl)) {
 															$sqlType = 'NVARCHAR(MAX)';                     // Výchozí fallback
 															$pType = strtolower((string)$p['param_type']);
 															
-															if ($pType === 'uuid' || $pType === 'guid') {
-																$sqlType = 'UNIQUEIDENTIFIER';
-															} elseif ($pType === 'number' || $pType === 'int') {
-																$sqlType = 'INT';
-															} elseif ($pType === 'bit') {
-																$sqlType = 'BIT';
+															if ( $pType === 'uuid' OR $pType === 'guid' ) { // Mapování UUID identifikátoru
+																$sqlType = 'UNIQUEIDENTIFIER';              // Datový typ pro GUID v MSSQL
+															} elseif ( $pType === 'bigint' ) {              // Mapování 64bitového celého čísla
+																$sqlType = 'BIGINT';                        // Datový typ pro Ramses ID v MSSQL
+															} elseif ( $pType === 'number' OR $pType === 'int' ) { // Mapování standardního celého čísla
+																$sqlType = 'INT';                           // Datový typ INT v MSSQL
+															} elseif ( $pType === 'bit' ) {                 // Mapování logického příznaku
+																$sqlType = 'BIT';                           // Datový typ BIT v MSSQL
 															}
 															
 															$decl = "@" . $p['param_name'] . " " . $sqlType;

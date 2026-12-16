@@ -3,8 +3,19 @@ declare(strict_types=1);
 
 /**
  * Registr MCP nástrojů.
+ * Verze: 2.1 (16.12.2026)
+ *
  * Odpovídá za dotázání databáze, extrakci metadat a jejich formátování
  * do podoby JSON Schema, kterému MCP klienti (např. Ollama) nativně rozumí.
+ *
+ * ZMĚNY:
+ * 16.12.2026 - Mapování typu bigint na JSON string + pattern (ochrana proti zaokrouhlení
+ *              64bitových ID v JS/IEEE-754 klientech), mapování int/bit na integer,
+ *              řazení parametrů dle sort_order a doplnění sqlsrv_free_stmt().
+ *
+ * NÁVAZNOSTI:
+ * - Voláno z db_interface::getToolsForMain().
+ * - Tabulky: mcp_tool, mcp_tool_param.
  */
 class McpRegistry {
 	/** @var resource $db Drží aktivní spojení na MSSQL přes sqlsrv_connect. */
@@ -28,10 +39,11 @@ class McpRegistry {
 		// Sloupec is_generic je nezbytný pro UI Dashboard a správné směrování v index.php.
 		// Samotný MCP protokol tento údaj ignoruje, ale my ho neseme s sebou pro lokální logiku.
 		$sql = "SELECT t.name, t.title AS tool_title, t.description, t.is_generic, 
-					   p.param_name, p.param_title, p.param_type, p.description AS param_desc, p.is_required
+					   p.param_name, p.param_title, p.param_type, p.description AS param_desc, p.is_required,
+					   p.sort_order
 				FROM mcp_tool t
 				LEFT JOIN mcp_tool_param p ON t.mcp_tool = p.mcp_tool
-				ORDER BY t.name";
+				ORDER BY t.name ASC, p.sort_order ASC, p.param_name ASC";     // Seřazení nástrojů a parametrů dle sort_order
 
 		$query = sqlsrv_query($this->db, $sql);
 		
@@ -65,13 +77,35 @@ class McpRegistry {
 			// Pokud má nástroj navázané parametry, vložíme je do struktury inputSchema -> properties.
 			if ($row['param_name']) {
 				// Normalizace databázových typů na standardní datové typy podporované JSON Schema.
-				$jsonType = ($row['param_type'] === 'number' || $row['param_type'] === 'bigint') ? 'number' : 'string';
-				
-				$tools[$tName]['inputSchema']['properties'][$row['param_name']] = [
-					"type"        => $jsonType,
-					"title"       => $row['param_title'],
-					"description" => $row['param_desc'] . ($row['param_type'] === 'uuid' ? " (UUID)" : "")
+				// Typ bigint předáváme jako string, aby jej JS/JSON klienty nezaokrouhlily přes IEEE-754 double.
+				$paramType = strtolower( trim( (string) $row['param_type'] ) ); // Normalizace názvu typu z metadat DB
+				$paramDesc = (string) ( $row['param_desc'] ?? '' );             // Základní popis parametru pro AI klienta
+
+				if ( $paramType === 'bigint' ) {                                // 64bitové celé číslo bezpečně přenášené jako řetězec
+					$jsonType = 'string';                                       // Ochrana proti ztrátě přesnosti nad 2^53 - 1
+					$paramDesc .= ' (64bitové celé číslo předané jako text)';   // Upřesnění formátu pro LLM model
+				} elseif ( $paramType === 'int' OR $paramType === 'smallint' OR $paramType === 'tinyint' OR $paramType === 'bit' ) { // Celá čísla v 32bitovém rozsahu
+					$jsonType = 'integer';                                      // Standardní celočíselný typ JSON Schema
+				} elseif ( $paramType === 'number' ) {                          // Obecná číselná hodnota
+					$jsonType = 'number';                                       // Standardní číselný typ JSON Schema
+				} else {
+					$jsonType = 'string';                                       // Výchozí textový typ (string, uuid, date, datetime)
+					if ( $paramType === 'uuid' ) {                              // Doplnění nápovědy formátu pro UUID
+						$paramDesc .= ' (UUID)';                                // Označení očekávaného formátu UUID v popisu
+					}
+				}
+
+				$schemaProp = [                                                 // Sestavení definice parametru pro JSON Schema
+					"type"        => $jsonType,                                 // Cílový JSON Schema datový typ
+					"title"       => $row['param_title'],                       // Lidsky čitelný popisek parametru
+					"description" => $paramDesc                                 // Popis parametru včetně případné typové poznámky
 				];
+
+				if ( $paramType === 'bigint' ) {                                // Doplnění regulárního výrazu pro číselný řetězec
+					$schemaProp["pattern"] = "^-?[0-9]+" . chr(36);             // Povolení výhradně celého čísla v textové podobě
+				}
+
+				$tools[$tName]['inputSchema']['properties'][$row['param_name']] = $schemaProp; // Zápis definice parametru do schématu
 
 				// Záznam povinného pole do pole required, jak definuje MCP specifikace.
 				if ($row['is_required']) {
@@ -79,6 +113,8 @@ class McpRegistry {
 				}
 			}
 		}
+
+		sqlsrv_free_stmt( $query );                                             // Uvolnění výsledku dotazu před návratem
 
 		// Převod asociativního pole na indexované pole, které vyžaduje MCP specifikace (seznam).
 		return array_values($tools);

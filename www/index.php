@@ -118,10 +118,12 @@ if (isset($_SERVER['HTTP_X_MCP_PASS']) && trim($_SERVER['HTTP_X_MCP_PASS']) !== 
 	$config['mcp']['password'] = trim($_SERVER['HTTP_X_MCP_PASS']);
 }
 
-$virtualDir = dirname($_SERVER['SCRIPT_FILENAME']);
-$parentDir  = dirname($virtualDir); 
-set_include_path(get_include_path() . PATH_SEPARATOR . $parentDir);
+$virtualDir = dirname( $_SERVER['SCRIPT_FILENAME'] );                       // Virtuální adresář aktuálního skriptu
+$parentDir = dirname( $virtualDir );                                        // Nadřazený adresář aplikace Ramses
+set_include_path( get_include_path() . PATH_SEPARATOR . $parentDir );       // Přidání kořene Ramses do cesty includů
 
+require_once $parentDir . '/RamsesLib.php';                                 // Společná knihovna Ramses (načítá i PasswordAuth.php)
+require_once $parentDir . '/PasswordAuth.php';                              // Pojistka pro přímou dostupnost ověřování hesel
 // 3. DYNAMICKÁ DETEKCE URL
 require_once __DIR__ . '/detect_url.php';
 

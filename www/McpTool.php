@@ -3,14 +3,20 @@ declare(strict_types=1);
 
 /**
  * RamsesMcp - McpTool (Abstraktní základ pro PHP nástroje)
- * * * * ARCHITEKTONICKÝ KONTEXT (PRO AI):
+ * Verze: 2.1 (16.12.2026)
+ *
+ * ARCHITEKTONICKÝ KONTEXT (PRO AI):
  * Toto je základní třída (Base Class) pro všechny "Custom" MCP nástroje 
  * implementované v PHP. Každý nový soubor v adresáři /tools/ (např. Get_client_detail.php)
  * MUSÍ dědit z této třídy.
  *
- * * * HLAVNÍ FUNKCE:
+ * ZMĚNY:
+ * 16.12.2026 - Doplněna typová validace pro bigint (64bit signed int, odmítnutí floatu)
+ *              a int (32bit signed int) v metodě validateAndExecute().
+ *
+ * HLAVNÍ FUNKCE:
  * 1. UNIFIKACE VSTUPŮ: Zajišťuje, že parametry od AI klienta projdou validací 
- * (povinnost, formát UUID) dříve, než se dostanou k samotné logice.
+ * (povinnost, formát UUID, bigint, int) dříve, než se dostanou k samotné logice.
  * 2. STANDARDIZACE VÝSTUPŮ: Poskytuje metody success() a error(), které balí 
  * výsledky do struktury vyžadované MCP protokolem.
  * 3. DB KONEKTIVITA: Drží sdílené spojení na MSSQL, které získala od db_interface.
@@ -54,6 +60,36 @@ abstract class McpTool {
 			if ($def['param_type'] === 'uuid' && !empty($val)) {
 				if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $val)) {
 					return $this->error("Parametr '$name' musí být platné UUID.");
+				}
+			}
+
+			$paramType = strtolower( trim( (string) $def['param_type'] ) );  // Normalizace definovaného typu parametru
+			$hasValue = ( $val !== null AND $val !== '' );                  // Kontrola přítomnosti hodnoty včetně nuly
+
+			// 3. Typová kontrola pro BIGINT (64bitové celé číslo, nesmí projít zaokrouhlený float)
+			if ( $paramType === 'bigint' AND $hasValue ) {                  // Validace 64bitového identifikátoru
+				if ( !is_int( $val ) AND !is_string( $val ) ) {             // Odmítnutí floatu, pole nebo booleanu
+					return $this->error( "Parametr '{$name}' musí být celé 64bitové číslo (bigint) předané jako text." ); // Chybové hlášení pro neplatný typ
+				}
+				$valStr = trim( (string) $val );                            // Převod hodnoty na očištěný řetězec
+				$isDigits = ( preg_match( '/^-?[0-9]+' . chr(36) . '/', $valStr ) === 1 ); // Kontrola výskytu pouze číslic a případného znaménka
+				$isBigIntRange = ( filter_var( $valStr, FILTER_VALIDATE_INT ) !== false ); // Ověření 64bitového rozsahu BIGINT
+				if ( !$isDigits OR !$isBigIntRange ) {                      // Zamítnutí nečíselných hodnot nebo přetečení
+					return $this->error( "Parametr '{$name}' musí být platné 64bitové celé číslo (bigint) předané jako text." ); // Návrat chyby validace
+				}
+			}
+
+			// 4. Typová kontrola pro INT (32bitové celé číslo)
+			if ( $paramType === 'int' AND $hasValue ) {                     // Validace 32bitového celého čísla
+				if ( !is_int( $val ) AND !is_string( $val ) ) {             // Odmítnutí floatu, pole nebo booleanu
+					return $this->error( "Parametr '{$name}' musí být platné celé číslo (int)." ); // Chybové hlášení pro neplatný typ
+				}
+				$valStr = trim( (string) $val );                            // Převod hodnoty na očištěný řetězec
+				$isDigits = ( preg_match( '/^-?[0-9]+' . chr(36) . '/', $valStr ) === 1 ); // Kontrola výskytu pouze číslic
+				$intVal = filter_var( $valStr, FILTER_VALIDATE_INT );       // Převod na celé číslo pro kontrolu mezí
+				$isInt32Range = ( $intVal !== false AND $intVal >= -2147483648 AND $intVal <= 2147483647 ); // Ověření 32bitového rozsahu INT v MSSQL
+				if ( !$isDigits OR !$isInt32Range ) {                       // Zamítnutí neplatného čísla nebo přetečení
+					return $this->error( "Parametr '{$name}' musí být platné celé číslo (int)." ); // Návrat chyby validace
 				}
 			}
 		}

@@ -49,6 +49,7 @@ $virtualDir = dirname($_SERVER['SCRIPT_FILENAME']);
 $parentDir  = dirname($virtualDir); 
 $documentRoot = $parentDir;                                     // Fallback pro starší sub-reporty
 require_once $parentDir . '/RamsesLib.php';
+require_once $parentDir . '/PasswordAuth.php';
 require_once __DIR__ . '/detect_url.php';
 
 if (isset($_SERVER['HTTP_X_MCP_USER']) && trim($_SERVER['HTTP_X_MCP_USER']) !== '') {

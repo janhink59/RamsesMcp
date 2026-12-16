@@ -33,12 +33,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 $startTime = microtime(true);
 require_once __DIR__ . '/db_interface.php';
 
-// NAČTENÍ GLOBÁLNÍ KNIHOVNY RAMSES (Symlink-safe metoda)
-// Detekce virtuální cesty, kterou vidí webový server, abychom z fyzického umístění neunikli ven z projektu.
-$virtualDir = dirname($_SERVER['SCRIPT_FILENAME']);
-$parentDir  = dirname($virtualDir); 
-require_once $parentDir . '/RamsesLib.php';
-
 /** @global array $config Globální konfigurace z index.php */
 global $config;
 

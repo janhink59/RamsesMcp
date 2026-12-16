@@ -1,8 +1,8 @@
 execute dropni 'mcp_select_asset_location'
 GO
 /*
-	Vıbìr umístìní aktiv pomocí fuzzy vyhledávání pøes f_crr_asset_location().
-	Pouívá #ttt pro jednorázové vyhodnocení funkce f_fuzzy_match na øádek.
+	VÃ½bÄ›r umÃ­stÄ›nÃ­ aktiv pomocÃ­ fuzzy vyhledÃ¡vÃ¡nÃ­ pÅ™es f_crr_asset_location().
+	PouÅ¾Ã­vÃ¡ #ttt pro jednorÃ¡zovÃ© vyhodnocenÃ­ funkce f_fuzzy_match na Å™Ã¡dek.
 */
 CREATE PROCEDURE mcp_select_asset_location
 	@free_text NVARCHAR(4000) = N'',
@@ -63,5 +63,5 @@ BEGIN
 END;
 GO
 --execute mcp_select_asset_location 'internet', 0
---select dbo.f_fuzzy_match('Táborská', ' moje budova')
+--select dbo.f_fuzzy_match('TÃ¡borskÃ¡', ' moje budova')
 GO
