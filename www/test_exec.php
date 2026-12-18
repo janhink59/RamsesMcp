@@ -3,9 +3,14 @@ declare(strict_types=1);
 
 /**
  * RamsesMcp - test_exec.php (AJAX Test Executor)
- * * * ARCHITEKTONICKÝ KONTEXT (PRO AI):
+ * Verze: 2.1 (18.12.2026)
+ *
+ * ARCHITEKTONICKÝ KONTEXT (PRO AI):
  * Tento soubor slouží jako asynchronní (AJAX) brána pro spouštění testů 
- * přímo z dashboardu info.php. 
+ * přímo z dashboardu info.php.
+ *
+ * ZMĚNY:
+ * 18.12.2026 - Sjednoceno získávání IP stopy přes get_client_ip_path() místo REMOTE_ADDR.
  */
 
 require_once __DIR__ . '/db_interface.php';
@@ -22,7 +27,7 @@ try {
 
 	$user = $config['mcp']['user'] ?? '';
 	$pass = $config['mcp']['password'] ?? '';
-	$ip   = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
+	$ip   = get_client_ip_path();                                           // Sjednocená síťová stopa pro párování relace s reporty
 
 	if (empty($user) || empty($pass)) {
 		throw new Exception("V konfiguraci chybí přihlašovací údaje (user/password).");

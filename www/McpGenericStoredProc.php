@@ -7,6 +7,11 @@ require_once __DIR__ . '/McpTool.php';
  * Generická obálka pro spouštění jakékoliv neznámé uložené procedury v MSSQL
  * na základě definice v DB. Zajišťuje mapování parametrů, formátování 
  * výsledku do TSV a podporu pro vícenásobné sady výsledků (Multiple Result-Sets).
+ * Verze: 2.1 (18.12.2026)
+ *
+ * ZMĚNY:
+ * 18.12.2026 - Odstraněna bezpodmínečná konverze CP1250 -> UTF-8 nad sqlsrv_errors()
+ *              (spojení již používá CharacterSet => UTF-8; konverze běží jen pro nevalidní UTF-8).
  */
 class McpGenericStoredProc extends McpTool {
 	
@@ -78,17 +83,13 @@ class McpGenericStoredProc extends McpTool {
 			$errors = sqlsrv_errors();
 			$errorString = print_r($errors, true);
 			
-			// OPRAVA KÓDOVÁNÍ: sqlsrv_errors vrací na českých Windows chybové zprávy v CP1250.
-			// Pro úspěšný json_encode je musíme natvrdo převést do UTF-8.
-			try {
-				// ZMĚNA: Používáme 'CP1250' místo 'Windows-1250'
-				$errorStringUtf8 = mb_convert_encoding($errorString, 'UTF-8', 'CP1250');
-			} catch (ValueError $e) {
-				// Bezpečnostní fallback, pokud by modul mbstring neznal identifikátor CP1250
-				$errorStringUtf8 = iconv('CP1250', 'UTF-8//IGNORE', $errorString);
-				if ($errorStringUtf8 === false) {
-					$errorStringUtf8 = "Chyba DB (nelze prevest kodovani z CP1250 do UTF-8).";
-				}
+			// Spojení má CharacterSet => UTF-8, takže sqlsrv_errors() obvykle vrací přímo UTF-8.
+			// Konverzi z CP1250 provádíme jen jako fallback pro případ nevalidních bajtů z lokálního OS ovladače.
+			if ( mb_check_encoding( $errorString, 'UTF-8' ) ) {             // Zabránění dvojité konverzi platného UTF-8
+				$errorStringUtf8 = $errorString;                            // Zachování původního UTF-8 řetězce
+			} else {                                                        // Fallback převod z Windows CP1250 pro json_encode
+				$converted = iconv( 'CP1250', 'UTF-8//IGNORE', $errorString ); // Bezpečná konverze do UTF-8
+				$errorStringUtf8 = ( $converted !== false ) ? $converted : "Chyba DB (nelze převést kódování z CP1250 do UTF-8)."; // Pojistka při selhání iconv
 			}
 			
 			return $this->error("Chyba při provádění procedury {$procName}:\n" . $errorStringUtf8);

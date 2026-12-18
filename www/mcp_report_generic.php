@@ -3,10 +3,16 @@ declare(strict_types=1);
 
 /**
  * RamsesMcp - mcp_report_generic.php
+ * Verze: 2.1 (18.12.2026)
+ *
  * Generický vykreslovač reportů. Zpracovává zobrazení reportů, které nemají
  * vlastní custom proxy skript. Výsledky čte buď jako `EXEC procedura`,
  * `SELECT [sloupce] FROM view WHERE... ORDER BY...` nebo `SELECT [sloupce] FROM funkcia(...) ORDER BY...`
  * (zohledňuje parametry z $_POST).
+ *
+ * ZMĚNY:
+ * 18.12.2026 - Doplněno uzavření </tbody> pro prázdný result-set a uvolňování všech
+ *              SQL statementů přes sqlsrv_free_stmt().
  */
 
 // Předpokládáme, že $conn, $reportCode, $reportMeta a $parameters
@@ -22,14 +28,17 @@ $selectCols = '*';
 $orderBy = '';
 $sqlProc = "SELECT procedure_name, select_columns, order_by FROM mcp_report WHERE report_code = ?";
 $stmtProc = sqlsrv_query($conn, $sqlProc, [$reportCode]);
-if ($stmtProc && sqlsrv_has_rows($stmtProc)) {
-	$rowProc = sqlsrv_fetch_array($stmtProc, SQLSRV_FETCH_ASSOC);
-	$procName = trim((string)$rowProc['procedure_name']);
-	$selectCols = trim((string)$rowProc['select_columns']);
-	if ($selectCols === '') {
-		$selectCols = '*';
+if ($stmtProc !== false) {                                                  // Kontrola a bezpečné uvolnění statementu
+	if (sqlsrv_has_rows($stmtProc)) {
+		$rowProc = sqlsrv_fetch_array($stmtProc, SQLSRV_FETCH_ASSOC);
+		$procName = trim((string)$rowProc['procedure_name']);
+		$selectCols = trim((string)$rowProc['select_columns']);
+		if ($selectCols === '') {
+			$selectCols = '*';
+		}
+		$orderBy = trim((string)$rowProc['order_by']);
 	}
-	$orderBy = trim((string)$rowProc['order_by']);
+	sqlsrv_free_stmt( $stmtProc );                                          // Uvolnění kurzoru metadat reportu
 }
 if ($procName === '') {
 	$procName = 'mcp_report_' . $reportCode;
@@ -40,27 +49,32 @@ $columnAliases = [];
 // A) Globální aliasy
 $sqlGlobal = "SELECT column_name, header_title FROM mcp_report_columns WHERE report_code = ''";
 $stmtGlobal = sqlsrv_query($conn, $sqlGlobal);
-if ($stmtGlobal) {
+if ($stmtGlobal !== false) {                                                // Kontrola a uvolnění globálních aliasů
 	while ($row = sqlsrv_fetch_array($stmtGlobal, SQLSRV_FETCH_ASSOC)) {
 		$columnAliases[$row['column_name']] = $row['header_title'];
 	}
+	sqlsrv_free_stmt( $stmtGlobal );                                        // Uvolnění statementu globálních aliasů
 }
 // B) Specifické aliasy pro tento report (přepíší ty globální)
 $sqlSpecific = "SELECT column_name, header_title FROM mcp_report_columns WHERE report_code = ?";
 $stmtSpecific = sqlsrv_query($conn, $sqlSpecific, [$reportCode]);
-if ($stmtSpecific) {
+if ($stmtSpecific !== false) {                                              // Kontrola a uvolnění specifických aliasů
 	while ($row = sqlsrv_fetch_array($stmtSpecific, SQLSRV_FETCH_ASSOC)) {
 		$columnAliases[$row['column_name']] = $row['header_title'];
 	}
+	sqlsrv_free_stmt( $stmtSpecific );                                      // Uvolnění statementu specifických aliasů
 }
 
 // 2. Zjištění typu objektu v databázi (Procedura vs View vs Funkce)
 $objType = 'SQL_STORED_PROCEDURE';
 $sqlObj = "SELECT type_desc FROM sys.objects WHERE object_id = OBJECT_ID(?)";
 $stmtObj = sqlsrv_query($conn, $sqlObj, [$procName]);
-if ($stmtObj && sqlsrv_has_rows($stmtObj)) {
-	$rowObj = sqlsrv_fetch_array($stmtObj, SQLSRV_FETCH_ASSOC);
-	$objType = trim((string)$rowObj['type_desc']);
+if ($stmtObj !== false) {                                                   // Kontrola a uvolnění typu objektu
+	if (sqlsrv_has_rows($stmtObj)) {
+		$rowObj = sqlsrv_fetch_array($stmtObj, SQLSRV_FETCH_ASSOC);
+		$objType = trim((string)$rowObj['type_desc']);
+	}
+	sqlsrv_free_stmt( $stmtObj );                                           // Uvolnění statementu z sys.objects
 }
 
 // 3. Sestavení finálního T-SQL dotazu
@@ -98,7 +112,7 @@ if (strpos(strtoupper($objType), 'VIEW') !== false || strpos(strtoupper($objType
 	$funcArgs = [];
 	$sqlArgs = "SELECT name FROM sys.parameters WHERE object_id = OBJECT_ID(?) AND parameter_id > 0 ORDER BY parameter_id";
 	$stmtArgs = sqlsrv_query($conn, $sqlArgs, [$procName]);
-	if ($stmtArgs) {
+	if ($stmtArgs !== false) {                                              // Kontrola a uvolnění parametrů TVF
 		while ($rowArg = sqlsrv_fetch_array($stmtArgs, SQLSRV_FETCH_ASSOC)) {
 			$pNameWithAt = (string)$rowArg['name'];
 			$pName = ltrim($pNameWithAt, '@');
@@ -118,6 +132,7 @@ if (strpos(strtoupper($objType), 'VIEW') !== false || strpos(strtoupper($objType
 				$funcArgs[] = "NULL";
 			}
 		}
+		sqlsrv_free_stmt( $stmtArgs );                                      // Uvolnění statementu z sys.parameters
 	}
 	
 	// Sestavíme dotaz s aplikovaným select_columns
@@ -167,7 +182,7 @@ if ($dbquery !== false && $dbquery !== 1) {
 						$htmlTables .= "\t\t\t\t<th>" . htmlspecialchars((string)$displayName) . "</th>\n";
 					}
 				}
-				$htmlTables .= "\t\t\t</tr>\n\t\t</thead>\n\t\t\t<tbody>\n";
+				$htmlTables .= "\t\t\t</tr>\n\t\t</thead>\n\t\t<tbody>\n";
 				$isFirstRow = false;
 			}
 			
@@ -196,6 +211,7 @@ if ($dbquery !== false && $dbquery !== 1) {
 				}
 				$htmlTables .= "\t\t\t</tr>\n\t\t</thead>\n\t\t<tbody>\n";
 				$htmlTables .= "\t\t\t<tr><td colspan='" . count($metadata) . "' class='empty-state'>Žádná data k zobrazení.</td></tr>\n";
+				$htmlTables .= "\t\t</tbody>\n";                           // Uzavření tbody i pro prázdný result-set
 			}
 		} else {
 			$htmlTables .= "\t\t</tbody>\n";
@@ -204,6 +220,10 @@ if ($dbquery !== false && $dbquery !== 1) {
 		$htmlTables .= "\t</table>\n</div>\n";
 		
 	} while (next_result($dbquery, true)); // force=true vnutí přesun na další result-set
+	
+	if ( is_resource( $dbquery ) ) {                                        // Uvolnění výsledku po přečtení všech result-setů
+		sqlsrv_free_stmt( $dbquery );                                       // Bezpečné uvolnění sqlsrv statementu
+	}
 	
 	if ($tableCount === 0) {
 		$htmlTables .= "<div class='info-msg'>Dotaz proběhl úspěšně, ale nevrátil žádná tabulková data (žádné sloupce).</div>\n";

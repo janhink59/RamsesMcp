@@ -16,9 +16,8 @@ v_*.sql
 
 p_xlsx_mcp_tools.sql
 p_*.sql
+mcp_tool_*.sql
+mcp_select_*.sql
 mcp_*.sql
-tools/*.sql
-filters/*.sql
-
 
 f:/Dropbox/RamsesMcp/fillup_*.sql

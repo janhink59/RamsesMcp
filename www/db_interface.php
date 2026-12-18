@@ -3,11 +3,17 @@ declare(strict_types=1);
 
 /**
  * RamsesMcp - db_interface
+ * Verze: 2.1 (18.12.2026)
  *
  * ARCHITEKTONICKÝ KONTEXT (PRO AI):
  * Tato třída slouží jako "Orchestrátor" mezi MCP protokolem (JSON-RPC) a MSSQL databází.
  * Zajišťuje směrování (routing) volání nástrojů z klienta do správné
  * implementace (generická SQL procedura vs. dedikovaná PHP třída z adresáře /tools).
+ *
+ * ZMĚNY:
+ * 18.12.2026 - Oprava detekce zprávových bloků v processSaveAs (doplnění sloupců status/rows
+ *              a bloku Status), vyloučení reset_context ze zpětného zápisu do mcp_saved_values
+ *              a potlačení hlavičky „ÚSPĚCH“, pokud nástroj již vrátil vlastní stavovou zprávu.
  *
  * ZÁVISLOSTI NA DB SCHÉMATU (Očekávaná struktura):
  * - Tabulka `mcp_tool`: Metadata nástrojů (sloupce: mcp_tool, name, title, description, is_generic)
@@ -329,13 +335,18 @@ class db_interface {
 	 * Pomocná metoda pro plnění kontextu a zachycení stavu nástroje.
 	 * ORCHESTRÁTOR NYNÍ SÁM GENERUJE TEXTOVÉ ZPRÁVY PRO LLM na základě zjištěného počtu dat.
 	 */
-	private function processSaveAs(string $tool_name, $saveAs, int $saveOnly): bool {
+	private function processSaveAs(string $tool_name, mixed $saveAs, int $saveOnly): bool {
 		$pureName = preg_replace('/[^a-zA-Z0-9_]/', '', strtolower($tool_name));
 		$autoVarName = 'row_' . $pureName;
 
+		// Nástroj reset_context nesmí po vyčištění paměti zapisovat zpět žádnou kontextovou proměnnou
+		if ( $pureName === 'reset_context' ) {                                  // Ochrana před znovuvložením row_reset_context
+			return true;
+		}
+
 		if (is_string($saveAs) && trim($saveAs) !== '') {
 			$saveAs = trim($saveAs);
-			if (!preg_match('/^[a-z0-9_]+$/', $saveAs)) {
+			if (!preg_match('/^[a-z0-9_]+' . chr(36) . '/', $saveAs)) {         // Validace povolených znaků aliasu save_as
 				$this->last_error = "Parametr 'save_as' obsahuje nepovolené znaky.";
 				return false;
 			}
@@ -365,17 +376,19 @@ class db_interface {
 		
 		$filteredData = [];
 		$customMessagePassed = false;
+		$messageCols = [ 'result', 'msg', 'message', 'error', 'status', 'rows' ]; // Sloupce identifikující stavové a chybové bloky
 
 		// 2. KROK: Procházení dat a uložení
 		if (!empty($this->mcp_tool_data)) {
 			foreach ($this->mcp_tool_data as $block) {
 				if (empty($block['rows'])) continue;
 				
-				$firstColName = array_key_first($block['rows'][0]);
-				$isMessageBlock = in_array(strtolower((string)$firstColName), ['result', 'msg', 'message', 'error']);
+				$firstColName = strtolower( (string) array_key_first( $block['rows'][0] ) ); // Název prvního sloupce v bloku
+				$blockNameLower = strtolower( trim( (string) ( $block['block_name'] ?? '' ) ) ); // Normalizovaný název výsledkového bloku
+				$isMessageBlock = ( in_array( $firstColName, $messageCols, true ) OR $blockNameLower === 'status' ); // Detekce zprávového nebo stavového bloku
 				
 				if ($isMessageBlock) {
-					// Pokud by SQL vyhodilo explicitní chybovou nebo varovnou zprávu, propustíme ji.
+					// Stavové a chybové zprávy (např. Status, rows=-1 z prepare_report) neukládáme a propustíme je beze změny.
 					$filteredData[] = $block;
 					$customMessagePassed = true;
 				} else {
@@ -434,10 +447,12 @@ class db_interface {
 			if ($saveOnly === 1) {
 				// Vracíme JEN zprávu
 				$this->mcp_tool_data = [$sysBlock];
-			} else {
+			} elseif ( !$customMessagePassed ) {                                // Hlavičku ÚSPĚCH přidáme jen pokud nástroj neposlal vlastní Status blok
 				// Připojíme zprávu PŘED samotná data
 				array_unshift($filteredData, $sysBlock);
 				$this->mcp_tool_data = $filteredData;
+			} else {
+				$this->mcp_tool_data = $filteredData;                           // Ponechání vlastního stavového bloku nástroje (např. Více shod)
 			}
 		} elseif (!$customMessagePassed) {
 			// SQL nevrátilo ani data, ani vlastní chybovou zprávu

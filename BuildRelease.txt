@@ -1,5 +1,9 @@
 include=sql/build_list.txt
+output=temp/sql_00.txt
+limit=380000
+F:\EclipseWorkspaces\Ramses\sql\HinkMSSQLLibrary.sql
 F:\EclipseWorkspaces\Ramses\sql\f_fuzzy_match.sql
+sql/--*.sql
 output=temp/php_00.txt
 limit=380000
 exclude=www/rcfg_*

@@ -3,11 +3,18 @@ declare(strict_types=1);
 
 /**
  * RamsesMcp - mcp_tool_prepare_report.php
- * * * ARCHITEKTONICKÝ KONTEXT (PRO AI):
+ * Verze: 2.1 (18.12.2026)
+ *
+ * ARCHITEKTONICKÝ KONTEXT (PRO AI):
  * Tento non-generic MCP nástroj slouží jako finální validační brána před zobrazením
  * reportu uživateli. Umělá inteligence jej zavolá ve chvíli, kdy si myslí, že
  * už nasbírala a uložila všechna potřebná data.
- * * * * LOGIKA:
+ *
+ * ZMĚNY:
+ * 18.12.2026 - Doplněna striktní validace $reportCode regulárním výrazem proti path traversal
+ *              a uvolňování SQL statementů přes sqlsrv_free_stmt().
+ *
+ * LOGIKA:
  * 1. Zkontroluje existenci `report_code` v tabulce mcp_report.
  * 2. Zjistí, zda pro report existuje specifický PHP proxy skript (např. mcp_report_soa.php).
  * 3. POKUD NEEXISTUJE, jde o generický report a MUSÍ pro něj v DB existovat SQL procedura.
@@ -20,7 +27,8 @@ class mcp_tool_prepare_report extends McpTool {
 	
 	/**
 	 * Hlavní výkonná metoda.
-	 * * @param array{report_code: string} $params 
+	 *
+	 * @param array{report_code: string} $params
 	 * @return array
 	 */
 	public function execute(array $params): array {
@@ -33,7 +41,11 @@ class mcp_tool_prepare_report extends McpTool {
 		}
 		
 		// 2. Extrakce a validace vstupního parametru
-		$reportCode = $params['report_code'];
+		$reportCode = trim( (string) ( $params['report_code'] ?? '' ) ); // Očištění kódu reportu před SQL a cestou k souboru
+		$isValidReportCode = ( preg_match( '/^[a-z0-9_]+' . chr(36) . '/', $reportCode ) === 1 ); // Ochrana proti path traversal před file_exists
+		if ( !$isValidReportCode ) {                                    // Zamítnutí nepovolených znaků v kódu reportu
+			return $this->error( "Parametr 'report_code' obsahuje nepovolené znaky. Povolena jsou pouze malá písmena bez diakritiky, číslice a podtržítko." );
+		}
 		
 		// 3. Ověření existence reportu a jeho metadat
 		$sqlReport = "SELECT title, procedure_name FROM mcp_report WHERE report_code = ?";
@@ -44,6 +56,7 @@ class mcp_tool_prepare_report extends McpTool {
 		}
 		
 		$report = sqlsrv_fetch_array($stmtReport, SQLSRV_FETCH_ASSOC);
+		sqlsrv_free_stmt( $stmtReport );                                // Uvolnění statementu po načtení metadat reportu
 		if (!$report) {
 			return $this->success("rows\tmsg\turl\n-1\tReport s kódem '{$reportCode}' v systému neexistuje. Ověřte kód reportu.\t");
 		}
@@ -67,7 +80,11 @@ class mcp_tool_prepare_report extends McpTool {
 			
 			$sqlProcCheck = "SELECT OBJECT_ID(?) AS proc_id";
 			$stmtProcCheck = sqlsrv_query($this->db, $sqlProcCheck, [$procName]);
+			if ( $stmtProcCheck === false ) {                           // Ošetření chyby při kontrole existence procedury
+				return $this->error( "Chyba při ověřování existence procedury: " . print_r( sqlsrv_errors(), true ) );
+			}
 			$rowProc = sqlsrv_fetch_array($stmtProcCheck, SQLSRV_FETCH_ASSOC);
+			sqlsrv_free_stmt( $stmtProcCheck );                         // Uvolnění statementu po ověření OBJECT_ID
 			
 			if (empty($rowProc['proc_id'])) {
 				return $this->success("rows\tmsg\turl\n-1\tNelze spustit report. V databázi chybí výkonná T-SQL procedura '{$procName}' pro report '{$reportTitle}'.\t");
@@ -99,6 +116,7 @@ class mcp_tool_prepare_report extends McpTool {
 		while ($row = sqlsrv_fetch_array($stmtMissing, SQLSRV_FETCH_ASSOC)) {
 			$missingParams[] = $row['param_name'];
 		}
+		sqlsrv_free_stmt( $stmtMissing );                               // Uvolnění statementu po validaci parametrů
 		
 		// Vyhodnocení chybějících parametrů
 		if (!empty($missingParams)) {

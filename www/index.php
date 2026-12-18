@@ -3,21 +3,27 @@ declare(strict_types=1);
 
 /**
  * RamsesMcp - index.php (Front Controller, Router & Security Gateway)
- * * * ARCHITEKTONICKÝ KONTEXT (PRO AI):
+ * Verze: 2.2 (18.12.2026)
+ *
+ * ARCHITEKTONICKÝ KONTEXT (PRO AI):
  * Tento skript je jediným vstupním bodem (Entry Point) celé aplikace. Všechny požadavky
  * (z prohlížeče i od AI klientů či prohlížečových rozšíření) musí procházet přes tento soubor.
  *
- * * * HLAVNÍ ÚKOLY A MECHANISMY:
+ * ZMĚNY:
+ * 18.12.2026 - Odstraněn přepis DB serveru a databáze přes HTTP hlavičky (X-Mcp-Dbserver,
+ *              X-Mcp-Database) z routeru i z CORS. CORS omezen pouze na mode=main.
+ *
+ * HLAVNÍ ÚKOLY A MECHANISMY:
  * 1. CORS GATEWAY: Okamžitě zpracovává preflight OPTIONS požadavky od browser extension (např. Page Assist).
- * CORS politika a hlavičky jsou vynuceny na samotném začátku, aby se předešlo zablokování spojení prohlížečem.
+ * CORS politika a hlavičky jsou vynuceny pro mode=main na samotném začátku, aby se předešlo zablokování spojení prohlížečem.
  * 2. CONFIG ORCHESTRATION & MULTITENANCY: Detekuje instanci podle SERVER_NAME / HTTP_HOST a vyžaduje
  * specifický `rcfg_{SERVER_NAME}.php`. Neexistuje fallback. V případě chybějící konfigurace bezpečně
  * vrací zformovanou JSON-RPC nebo HTML chybu a ihned ukončuje běh. Pro MCP klienty vynucuje kód HTTP 200.
- * 3. CONTEXT INJECTION (Přepis konfigurace): Mapuje příchozí HTTP hlavičky X-Mcp-* do vnitřního pole $config,
- * čímž za běhu přebíjí identitu uživatele, heslo a cílovou databázi bez nutnosti měnit soubor na disku.
+ * 3. CONTEXT INJECTION (Přepis konfigurace): Mapuje příchozí HTTP hlavičky X-Mcp-User / X-Mcp-Pass
+ * do vnitřního pole $config, čímž za běhu přebíjí identitu a heslo koncového uživatele.
  * 4. ROUTING: Směřuje požadavky na základě parametru `?mode=` v URL na konkrétní subsystémy.
  *
- * * * PODPOROVANÉ REŽIMY (?mode=):
+ * PODPOROVANÉ REŽIMY (?mode=):
  * - mode=main : (Výchozí) Jádro pro JSON-RPC komunikaci s AI modely (Ollama, Claude).
  * - mode=info : Interaktivní HTML dashboard pro vývojáře (diagnostika a testování).
  * - mode=test : AJAX endpoint pro spouštění izolovaných integračních testů (vrací HTML a JSON payload).
@@ -30,17 +36,19 @@ ob_start();
 $mode = $_GET['mode'] ?? 'main';
 
 // ========================================================================
-// UNIVERZÁLNÍ CORS OCHRANA
-// Musí být na úplném začátku, aby preflight OPTIONS prošel bez ohledu na režim
-// nebo to, zda na serveru vůbec existuje konfigurační soubor.
+// CORS OCHRANA PRO MCP API (pouze mode=main)
+// Musí být na úplném začátku, aby preflight OPTIONS prošel bez ohledu na to,
+// zda na serveru vůbec existuje konfigurační soubor.
 // ========================================================================
-header("Access-Control-Allow-Origin: *");
-header("Access-Control-Allow-Methods: POST, OPTIONS, GET");
-header("Access-Control-Allow-Headers: Content-Type, X-Mcp-User, X-Mcp-Pass, X-Mcp-Dbserver, X-Mcp-Database");
+if ( $mode === 'main' ) {                                                   // CORS povolujeme pouze pro MCP API endpoint
+	header("Access-Control-Allow-Origin: *");
+	header("Access-Control-Allow-Methods: POST, OPTIONS, GET");
+	header("Access-Control-Allow-Headers: Content-Type, X-Mcp-User, X-Mcp-Pass");
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-	http_response_code(200);
-	exit;
+	if ( $_SERVER['REQUEST_METHOD'] === 'OPTIONS' ) {                       // Okamžité vyřízení CORS preflight požadavku
+		http_response_code(200);
+		exit;
+	}
 }
 
 if ($mode === 'main') {
@@ -101,15 +109,9 @@ $config = require_once $configFile;
 
 /**
  * DYNAMICKÝ PŘEPIS KONFIGURACE (Context Injection):
+ * Hlavičkami lze přebít výhradně login a heslo koncového uživatele (DB server a databáze
+ * jsou vždy pevně určeny souborem rcfg_{SERVER_NAME}.php).
  */
-if (isset($_SERVER['HTTP_X_MCP_DBSERVER']) && trim($_SERVER['HTTP_X_MCP_DBSERVER']) !== '') {
-	$config['db']['server'] = trim($_SERVER['HTTP_X_MCP_DBSERVER']);
-}
-
-if (isset($_SERVER['HTTP_X_MCP_DATABASE']) && trim($_SERVER['HTTP_X_MCP_DATABASE']) !== '') {
-	$config['db']['options']['Database'] = trim($_SERVER['HTTP_X_MCP_DATABASE']);
-}
-
 if (isset($_SERVER['HTTP_X_MCP_USER']) && trim($_SERVER['HTTP_X_MCP_USER']) !== '') {
 	$config['mcp']['user'] = trim($_SERVER['HTTP_X_MCP_USER']);
 }

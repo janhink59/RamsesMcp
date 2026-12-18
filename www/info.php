@@ -3,13 +3,14 @@ declare(strict_types=1);
 
 /**
  * RamsesMcp - info.php (Diagnostický Dashboard)
- * Verze: 2.1 (16.12.2026)
+ * Verze: 2.2 (18.12.2026)
  *
  * ARCHITEKTONICKÝ KONTEXT (PRO AI):
  * Toto je vizuální diagnostické rozhraní (UI) pro vývojáře. Není součástí
  * standardní JSON-RPC komunikace s AI modely. Vykresluje HTML, nikoliv JSON.
  *
  * ZMĚNY:
+ * 18.12.2026 - Sjednoceno získávání IP stopy přes get_client_ip_path() místo REMOTE_ADDR.
  * 16.12.2026 - V generátoru SQL šablon přidáno mapování bigint -> BIGINT a vyřazen
  *              řídicí parametr save_only ze signatury procedury.
  *
@@ -45,7 +46,7 @@ try {
 	// Využíváme klíče z konfigurace, které už mohly být přepsány hlavičkami z prohlížeče.
 	$user = $config['mcp']['user'] ?? '';
 	$pass = $config['mcp']['password'] ?? '';
-	$ip   = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
+	$ip   = get_client_ip_path();                                           // Sjednocená síťová stopa pro párování relace s reporty
 
 	if (empty($user) || empty($pass)) {
 		throw new Exception("V konfiguraci chybí údaje pro MCP autentizaci (user/password).");

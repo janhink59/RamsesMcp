@@ -3,15 +3,21 @@ declare(strict_types=1);
 
 /**
  * RamsesMcp - main.php (Jádro JSON-RPC pro AI klienty)
- * * * ARCHITEKTONICKÝ KONTEXT (PRO AI):
+ * Verze: 2.1 (18.12.2026)
+ *
+ * ARCHITEKTONICKÝ KONTEXT (PRO AI):
  * Tento skript je spouštěn výhradně z index.php (Router) v režimu '?mode=main'.
  * Jeho jediným úkolem je komunikovat v přísném standardu JSON-RPC 2.0.
  *
- * * PŘEDPOKLADY BĚHU:
+ * ZMĚNY:
+ * 18.12.2026 - Odstranění X-Mcp-Dbserver / X-Mcp-Database z CORS hlaviček,
+ *              přesun new db_interface() dovnitř try / catch pro bezpečnou JSON-RPC chybu.
+ *
+ * PŘEDPOKLADY BĚHU:
  * 1. Output Buffer je čistý (zajištěno ob_clean() v index.php).
  * 2. Globální proměnná $config je naplněna a případně modifikována HTTP hlavičkami.
  *
- * * OŠETŘENÍ CHYB (DESIGN DECISION):
+ * OŠETŘENÍ CHYB (DESIGN DECISION):
  * Jakákoliv výjimka (Exception) nebo formatační chyba NESMÍ vypsat HTML. 
  * Vše se musí zachytit v bloku try-catch a vrátit přes funkci sendResponse() 
  * jako strukturovaný JSON objekt "error".
@@ -19,10 +25,10 @@ declare(strict_types=1);
 
 // --- CORS a podpora HTTP hlaviček z klienta (např. Page Assist) ---
 // DESIGN DECISION: Webový klient (prohlížeč) při detekci vlastních hlaviček pošle nejprve OPTIONS dotaz.
-// Musíme mu říct, že naše hlavičky X-Mcp-* jsou výslovně povoleny, jinak prohlížeč požadavek zahodí dřív, než dojde k PHP.
+// Musíme mu říct, že naše autentizační hlavičky X-Mcp-User a X-Mcp-Pass jsou výslovně povoleny.
 header("Access-Control-Allow-Origin: *");
 header("Access-Control-Allow-Methods: POST, OPTIONS");
-header("Access-Control-Allow-Headers: Content-Type, X-Mcp-User, X-Mcp-Pass, X-Mcp-Dbserver, X-Mcp-Database");
+header("Access-Control-Allow-Headers: Content-Type, X-Mcp-User, X-Mcp-Pass");
 
 // Rychlé vyřízení preflight OPTIONS požadavku (bez spouštění databázové logiky)
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
@@ -49,18 +55,19 @@ if (json_last_error() !== JSON_ERROR_NONE || !is_array($request)) {
 $requestId = $request['id'] ?? null;
 $method    = $request['method'] ?? '';
 
-// 2. Vytvoření instance rozhraní (Tím se otevře fyzické DB připojení přes Singleton)
-$dbi = new db_interface();
-
-// 3. Extrakce identity z globální konfigurace a Autentizace
+// 2. Extrakce identity z globální konfigurace a získání síťové stopy
 // Router v index.php již vyřešil přepisy z HTTP hlaviček do pole $config
 $user = $config['mcp']['user'] ?? '';
 $pass = $config['mcp']['password'] ?? '';
 
 // POUŽITÍ PŘEJMENOVANÉ FUNKCE PRO ZÍSKÁNÍ SÍŤOVÉ STOPY (Ošetření Proxy / VPN)
 $ip   = get_client_ip_path();
+$dbi  = null;                                                               // Inicializace před try pro bezpečný přístup v bloku catch
 
 try {
+	// 3. Vytvoření instance rozhraní uvnitř try/catch (chyba sqlsrv_connect vrátí validní JSON-RPC error)
+	$dbi = new db_interface();                                              // Fyzické DB připojení přes Singleton
+
 	if (empty($user) || empty($pass)) {
 		throw new Exception("Unauthorized - Chybí přihlašovací údaje. Ujistěte se, že klient odesílá hlavičky X-Mcp-User a X-Mcp-Pass.");
 	}
@@ -101,7 +108,7 @@ try {
 
 } catch (Throwable $e) {
 	// Zachycení všech chyb (vč. chyb z DB) a jejich transformace do JSON-RPC error bloku
-	sendResponse($requestId, null, ["code" => -32001, "message" => $e->getMessage()], $dbi ?? null);
+	sendResponse($requestId, null, ["code" => -32001, "message" => $e->getMessage()], $dbi);
 }
 
 /**

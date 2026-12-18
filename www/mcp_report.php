@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 /**
  * RamsesMcp - mcp_report.php (Vizuální prohlížeč reportů a master dispečer)
+ * Verze: 2.1 (18.12.2026)
  *
  * ARCHITEKTONICKÝ KONTEXT (PRO AI):
  * Tento skript běžící pod standardním prohlížečem slouží jako jediný integrační
@@ -14,6 +15,9 @@ declare(strict_types=1);
  * 5. Načte všechna připravená data k reportu pod LLM kontextem.
  * 6. Injektuje data v nativním formátu přímo do superglobálního pole $_POST.
  * 7. Deleguje řízení na sub-report (mcp_report_{kód}.php), pokud existuje, nebo na mcp_report_generic.php.
+ *
+ * ZMĚNY:
+ * 18.12.2026 - Doplněna striktní validace $reportCode regulárním výrazem proti path traversal.
  */
 
 ob_start();
@@ -59,11 +63,18 @@ if (isset($_SERVER['HTTP_X_MCP_PASS']) && trim($_SERVER['HTTP_X_MCP_PASS']) !== 
 	$config['mcp']['password'] = trim($_SERVER['HTTP_X_MCP_PASS']);
 }
 
-$reportCode = $_GET['report_code'] ?? '';
+$reportCode = trim( (string) ( $_GET['report_code'] ?? '' ) );  // Očištění vstupního kódu reportu z URL
 
-if (empty($reportCode)) {
+if ( $reportCode === '' ) {                                     // Kontrola přítomnosti kódu reportu
 	ob_end_clean();
 	die("Chyba: Nebyl zadán kód reportu (parametr report_code chybí).");
+}
+
+$isValidReportCode = ( preg_match( '/^[a-z0-9_]+' . chr(36) . '/', $reportCode ) === 1 ); // Ochrana proti path traversal před file_exists/include
+if ( !$isValidReportCode ) {                                    // Zamítnutí neplatných znaků v kódu reportu
+	ob_end_clean();
+	http_response_code(400);
+	die("Chyba: Kód reportu obsahuje nepovolené znaky.");
 }
 
 // Získáváme kompletní síťovou stopu (IP path chain) pro bezpečné ověření identity

@@ -19,9 +19,8 @@ keywords'
 ,@force=1
 
 execute p_create_fulltext_index 'mcp_select','
-
 description,
-
+keywords,
 free_text_description'
 ,@force=1
 
