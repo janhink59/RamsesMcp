@@ -2,6 +2,7 @@
 create_tables.sql
 create_report_metadata_tables.sql
 create_table_mcp_saved_values.sql
+create_table_*.sql
 p_create_fulltext_catalog.sql
 p_create_fulltext_index.sql
 

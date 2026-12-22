@@ -3,19 +3,23 @@ declare(strict_types=1);
 
 /**
  * Registr MCP nástrojů.
- * Verze: 2.1 (16.12.2026)
+ * Verze: 2.2 (22.12.2026)
  *
  * Odpovídá za dotázání databáze, extrakci metadat a jejich formátování
  * do podoby JSON Schema, kterému MCP klienti (např. Ollama) nativně rozumí.
  *
  * ZMĚNY:
+ * 22.12.2026 - Dynamické obohacení parametru search_rag.entity_type (enum + popisky)
+ *              průnikem slovníku z www/rag_entity_types.php (include) a reálně
+ *              zaindexovaných typů entit v dbo.mcp_embedding pro aktivní rag_model.
  * 16.12.2026 - Mapování typu bigint na JSON string + pattern (ochrana proti zaokrouhlení
  *              64bitových ID v JS/IEEE-754 klientech), mapování int/bit na integer,
  *              řazení parametrů dle sort_order a doplnění sqlsrv_free_stmt().
  *
  * NÁVAZNOSTI:
  * - Voláno z db_interface::getToolsForMain().
- * - Tabulky: mcp_tool, mcp_tool_param.
+ * - Tabulky: mcp_tool, mcp_tool_param, dbo.mcp_embedding (volitelně pro search_rag).
+ * - Slovník RAG entit: www/rag_entity_types.php (připojovaný přes include).
  */
 class McpRegistry {
 	/** @var resource $db Drží aktivní spojení na MSSQL přes sqlsrv_connect. */
@@ -116,7 +120,142 @@ class McpRegistry {
 
 		sqlsrv_free_stmt( $query );                                             // Uvolnění výsledku dotazu před návratem
 
+		// Dynamické doplnění platných RAG typů entit (enum + popisy) pro nástroj search_rag
+		if ( isset( $tools['search_rag']['inputSchema']['properties']['entity_type'] ) ) { // Ověření přítomnosti parametru entity_type
+			$tools['search_rag']['inputSchema']['properties']['entity_type'] = $this->enrichSearchRagEntityType( $tools['search_rag']['inputSchema']['properties']['entity_type'] ); // Obohacení JSON Schema pro AI
+		}
+
 		// Převod asociativního pole na indexované pole, které vyžaduje MCP specifikace (seznam).
 		return array_values($tools);
+	}
+
+	/**
+	 * Obohatí JSON Schema parametru search_rag.entity_type o enum a kompaktní popisky
+	 * z průniku slovníku www/rag_entity_types.php a reálně zaindexovaných typů v DB.
+	 *
+	 * @param array $schemaProp Základní definice parametru entity_type z mcp_tool_param
+	 * @return array
+	 */
+	private function enrichSearchRagEntityType( array $schemaProp ): array {    // Obohacení schématu parametru entity_type
+		$definedTypes = $this->loadRagEntityTypes();                            // Načtení slovníku entit přes include
+		if ( count( $definedTypes ) === 0 ) {                                   // Prázdný slovník -> ponecháme základní schéma
+			return $schemaProp;                                                 // Návrat původní definice parametru
+		}
+
+		$indexedTypes = $this->fetchIndexedRagEntityTypes();                    // Načtení reálně zaindexovaných typů z DB
+		if ( count( $indexedTypes ) === 0 ) {                                   // Žádná zaindexovaná data -> nevkládáme prázdný enum
+			return $schemaProp;                                                 // Návrat původní definice parametru
+		}
+
+		$activeEnum = [];                                                       // Platné klíče z průniku slovníku a DB
+		$descParts = [];                                                        // Textový výčet platných entit s popisky
+		foreach ( $indexedTypes as $dbEntityType ) {                            // Průchod zaindexovanými typy entit v DB
+			if ( ! array_key_exists( $dbEntityType, $definedTypes ) ) {         // Průnik se slovníkem rag_entity_types.php
+				continue;
+			}
+			$activeEnum[] = $dbEntityType;                                      // Přidání platného klíče do enumu
+			$label = $definedTypes[$dbEntityType];                              // Načtení popisu entity ze slovníku
+			if ( $label !== '' ) {                                              // Formátování položky s popisem
+				$descParts[] = $dbEntityType . ' (' . $label . ')';             // Složení klíče a českého popisku
+			} else {                                                            // Formátování položky bez vyplněného popisu
+				$descParts[] = $dbEntityType;                                   // Samotný klíč entity
+			}
+		}
+
+		if ( count( $activeEnum ) === 0 ) {                                     // Průnik je prázdný -> nevkládáme prázdný enum
+			return $schemaProp;                                                 // Návrat původní definice parametru
+		}
+
+		$schemaProp['enum'] = $activeEnum;                                      // Omezení vstupu AI pouze na platné klíče entit
+		$baseDesc = rtrim( (string) ( $schemaProp['description'] ?? '' ) );     // Původní popis parametru z databáze
+		$suffix = 'Dostupné typy entit: ' . implode( ', ', $descParts ) . '.';  // Kompaktní přehled dostupných entit pro LLM
+		$schemaProp['description'] = ( $baseDesc !== '' ) ? ( $baseDesc . ' ' . $suffix ) : $suffix; // Spojení popisu a seznamu entit
+
+		return $schemaProp;                                                     // Návrat obohacené definice parametru
+	}
+
+	/**
+	 * Načte mapu [entity_type => popis] ze souboru www/rag_entity_types.php příkazem include.
+	 *
+	 * @return array
+	 */
+	private function loadRagEntityTypes(): array {                              // Načtení konfigurovaného slovníku RAG entit
+		$filePath = __DIR__ . '/rag_entity_types.php';                          // Cesta k souboru se slovníkem entit
+		if ( ! file_exists( $filePath ) ) {                                     // Bezpečný návrat při absenci souboru
+			return [];
+		}
+
+		$rag_entity_types = [];                                                 // Lokální inicializace cílového pole před include
+ 		include $filePath;                                                      // Vložení souboru (vždy include, nikoli include_once)
+
+		$rawMap = [];                                                           // Pracovní proměnná pro normalizaci položek
+		if ( is_array( $rag_entity_types ) AND count( $rag_entity_types ) > 0 ) { // Prioritní čtení pole $rag_entity_types
+			$rawMap = $rag_entity_types;                                        // Převzetí načteného slovníku
+		}
+		
+		$normalized = [];                                                       // Očištěná mapa [lowercase_key => trim_desc]
+		foreach ( $rawMap as $rawKey => $rawDesc ) {                            // Normalizace klíčů a textových popisů
+			$cleanKey = strtolower( trim( (string) $rawKey ) );                 // Očištění klíče entity
+			if ( $cleanKey === '' ) {                                           // Přeskočení prázdného klíče
+				continue;
+			}
+			$isValidKey = ( preg_match( '/^[a-z0-9_]+' . chr(36) . '/', $cleanKey ) === 1 ); // Validace povolených znaků klíče
+			if ( ! $isValidKey ) {                                              // Ignorování neplatného názvu entity
+				continue;
+			}
+			$normalized[$cleanKey] = trim( (string) $rawDesc );                 // Zápis normalizovaného popisu entity
+		}
+
+		return $normalized;                                                     // Návrat očištěného slovníku entit
+	}
+
+	/**
+	 * Vrátí seznam typů entit, které mají v dbo.mcp_embedding spočítané vektory pro aktivní rag_model.
+	 *
+	 * @return array
+	 */
+	private function fetchIndexedRagEntityTypes(): array {                      // Načtení reálně zaindexovaných entit z DB
+		global $config;                                                         // Globální konfigurace s aktivním rag_model
+
+		$modelName = trim( (string) ( $config['mcp']['rag_model'] ?? 'bge-m3' ) ); // Název aktivního embedding modelu
+		if ( $modelName === '' ) {                                              // Fallback pro prázdnou konfiguraci modelu
+			$modelName = 'bge-m3';                                              // Výchozí model shodný s rag_indexer.php
+		}
+
+		$sqlCheck = "SELECT OBJECT_ID(N'dbo.mcp_embedding', N'U') AS obj_id";   // Ověření existence tabulky mcp_embedding
+		$stmtCheck = sqlsrv_query( $this->db, $sqlCheck );                      // Spuštění kontroly existence tabulky
+		if ( $stmtCheck === false ) {                                           // Tichý návrat při chybě kontroly
+			return [];
+		}
+		$checkRow = sqlsrv_fetch_array( $stmtCheck, SQLSRV_FETCH_ASSOC );       // Načtení výsledku OBJECT_ID
+		sqlsrv_free_stmt( $stmtCheck );                                         // Uvolnění statementu kontroly
+		if ( ! is_array( $checkRow ) OR empty( $checkRow['obj_id'] ) ) {        // Tabulka mcp_embedding v této DB ještě neexistuje
+			return [];
+		}
+
+		$sqlTypes = implode( "\n", [                                            // Výběr existujících zaindexovaných typů entit
+			"SELECT DISTINCT",
+			"	e.entity_type",
+			"FROM dbo.mcp_embedding AS e",
+			"WHERE e.model_name = ?",
+			"	AND e.embedding IS NOT NULL",
+			"	AND e.dimensions > 0",
+			"ORDER BY e.entity_type ASC"
+		] );
+		$stmtTypes = sqlsrv_query( $this->db, $sqlTypes, [ $modelName ] );      // Spuštění dotazu pro aktivní rag_model
+		if ( $stmtTypes === false ) {                                           // Tichý návrat při selhání dotazu
+			return [];
+		}
+
+		$indexed = [];                                                          // Výsledný seznam zaindexovaných typů entit
+		while ( $row = sqlsrv_fetch_array( $stmtTypes, SQLSRV_FETCH_ASSOC ) ) { // Průchod vrácenými typy entit
+			$eType = strtolower( trim( (string) ( $row['entity_type'] ?? '' ) ) ); // Normalizace názvu entity z DB
+			if ( $eType !== '' ) {                                              // Přidání neprázdného typu entity
+				$indexed[] = $eType;                                            // Zápis typu do seznamu
+			}
+		}
+		sqlsrv_free_stmt( $stmtTypes );                                         // Uvolnění statementu dotazu na entity
+
+		return $indexed;                                                        // Návrat seznamu zaindexovaných typů entit
 	}
 }

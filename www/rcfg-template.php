@@ -36,6 +36,7 @@ return [
 		 */
 		'url_prefix'      => '/',
 		'ollama_url'      => 'http://localhost:11434',
+		'rag_model'       => 'bge-m3',
 		
 		/**
 		 * Nastavení kontextu uživatele aplikace (info.php), ne každý má přístup ke všemu, k aplikaci se MCP server musí přihlásit.
