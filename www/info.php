@@ -3,13 +3,16 @@ declare(strict_types=1);
 
 /**
  * RamsesMcp - info.php (Diagnostický Dashboard)
- * Verze: 2.6 (22.12.2026)
+ * Verze: 2.7 (23.12.2026)
  *
  * ARCHITEKTONICKÝ KONTEXT (PRO AI):
  * Toto je vizuální diagnostické rozhraní (UI) pro vývojáře. Není součástí
  * standardní JSON-RPC komunikace s AI modely. Vykresluje HTML, nikoliv JSON.
  *
  * ZMĚNY:
+ * 23.12.2026 - Zobrazení konfiguračního parametru ollama_url v dashboardu i při chybě připojení,
+ *              ošetření prázdné hodnoty ollama_url a překódování systémových chyb stream wrapperu
+ *              z Windows-1250 do UTF-8 (/api/version i /api/tags).
  * 22.12.2026 - Doplněna diagnostika provozuschopnosti RAG indexování (model v Ollamě přes /api/tags,
  *              DB objekty a FT index nad dbo.mcp_embedding, správa slovníku www/rag_entity_types.php,
  *              implicitně sbalená sekce synchronizačních procedur a prototypu nové procedury s neutrální
@@ -75,11 +78,18 @@ try {
 }
 
 // TEST OLLAMA API (Vektorizační server - VPN Workaround)
-$ollamaUrl = rtrim($config['mcp']['ollama_url'] ?? 'http://localhost:11434', '/');
-$ollamaStatus = "❓ Probíhá test...";
-$ollamaClass = "";
+$ollamaHasKey = ( isset( $config['mcp'] ) AND is_array( $config['mcp'] ) AND array_key_exists( 'ollama_url', $config['mcp'] ) ); // Kontrola existence klíče ollama_url v konfiguraci
+$ollamaUrlRaw = $ollamaHasKey ? trim( (string) ( $config['mcp']['ollama_url'] ?? '' ) ) : ''; // Surová hodnota parametru ollama_url z rcfg souboru
+$ollamaUrlIsFallback = ( ! $ollamaHasKey );                                 // Příznak použití výchozí adresy při absenci klíče
+$ollamaUrl = $ollamaHasKey ? rtrim( $ollamaUrlRaw, '/' ) : ( 'http://' . 'localhost:11434' ); // Cílová adresa Ollama API bez koncového lomítka
+$ollamaUrlDisplay = $ollamaHasKey ? $ollamaUrlRaw : $ollamaUrl;             // Hodnota parametru pro přehled v diagnostice
+$ollamaStatus = "❓ Probíhá test...";                                       // Výchozí text stavu Ollama API
+$ollamaClass = "";                                                          // Výchozí CSS třída stavu Ollama API
 
-if (!empty($ollamaUrl)) {
+if ( $ollamaUrl === '' ) {                                                  // Ošetření explicitně prázdného parametru ollama_url v konfiguraci
+	$ollamaStatus = "❌ Chyba konfigurace - Parametr <code>ollama_url</code> je v konfiguraci prázdný."; // Chybový stav pro prázdnou adresu
+	$ollamaClass = "error";                                                 // Červená CSS třída pro konfigurační chybu
+} else {
 	// Místo cURL použijeme nativní stream wrapper, který lépe snáší VPN adaptéry na Windows
 	$context = stream_context_create([
 		'http' => [
@@ -88,35 +98,47 @@ if (!empty($ollamaUrl)) {
 		]
 	]);
 
-	$apiUrl = $ollamaUrl . '/api/version';
-	
-	// Potlačíme nativní warning a odchytíme ho ručně
-	$response = @file_get_contents($apiUrl, false, $context);
+	$apiUrl = $ollamaUrl . '/api/version';                                  // Testovací endpoint pro ověření dostupnosti Ollamy
+	$ollamaTargetHtml = '<code>' . htmlspecialchars( $ollamaUrlDisplay, ENT_QUOTES, 'UTF-8' ) . '</code>'; // Bezpečné zobrazení zadané URL v chybě
+	if ( $ollamaUrlIsFallback ) {                                           // Označení výchozí hodnoty při chybějícím klíči v rcfg
+		$ollamaTargetHtml .= ' (výchozí fallback)';                         // Doplnění informace o použití výchozí adresy
+	}
 
-	if ($response !== false) {
+	// Potlačíme nativní warning a odchytíme ho ručně
+	error_clear_last();                                                     // Vyčištění předchozího varování PHP před síťovým voláním
+	$response = @file_get_contents( $apiUrl, false, $context );             // Odeslání GET požadavku na /api/version
+
+	if ( $response !== false ) {                                            // Zpracování HTTP odpovědi ze serveru Ollama
 		// Pokus o parsování HTTP kódu ze systémové proměnné $http_response_header
-		$httpCode = 200;
-		if (isset($http_response_header) && is_array($http_response_header)) {
-			if (preg_match('#HTTP/[0-9\.]+\s+([0-9]+)#', $http_response_header[0], $out)) {
-				$httpCode = intval($out[1]);
+		$httpCode = 200;                                                    // Výchozí návratový HTTP kód
+		if ( isset( $http_response_header ) AND is_array( $http_response_header ) AND isset( $http_response_header[0] ) ) { // Kontrola HTTP stavového řádku
+			if ( preg_match( '#HTTP/[0-9\.]+\s+([0-9]+)#', $http_response_header[0], $out ) ) { // Extrakce číselného HTTP kódu
+				$httpCode = intval( $out[1] );                              // Převod HTTP kódu na celé číslo
 			}
 		}
 
-		if ($httpCode === 200) {
-			$apiData = json_decode($response, true);
-			$ollamaStatus = "✅ OK - Připojeno (Verze: " . htmlspecialchars($apiData['version'] ?? 'neznámá') . ") [via stream]";
-			$ollamaClass = "ok";
-		} else {
-			$ollamaStatus = "❌ Nedostupné - Server odpověděl HTTP " . $httpCode;
-			$ollamaClass = "error";
+		if ( $httpCode === 200 ) {                                          // Úspěšné připojení k Ollama API
+			$apiData = json_decode( $response, true );                      // Dekódování JSON odpovědi s verzí Ollamy
+			$ollamaStatus = "✅ OK - Připojeno (Verze: " . htmlspecialchars( (string) ( $apiData['version'] ?? 'neznámá' ), ENT_QUOTES, 'UTF-8' ) . ") [via stream]"; // Zelený stav připojení
+			$ollamaClass = "ok";                                            // Zelená CSS třída pro dostupné API
+		} else {                                                            // Server odpověděl chybovým HTTP kódem
+			$ollamaStatus = "❌ Nedostupné (URL: " . $ollamaTargetHtml . ") - Server odpověděl HTTP " . $httpCode; // Zobrazení URL i HTTP kódu chyby
+			$ollamaClass = "error";                                         // Červená CSS třída pro chybu HTTP
 		}
 	} else {
 		// Pokud selže i spojení na síťové vrstvě
-		$errorMsg = error_get_last()['message'] ?? 'Neznámá síťová chyba přes VPN';
+		$lastErr = error_get_last();                                        // Načtení systémového chybového hlášení PHP streamu
+		$errorMsg = is_array( $lastErr ) ? (string) ( $lastErr['message'] ?? 'Neznámá síťová chyba přes VPN' ) : 'Neznámá síťová chyba přes VPN'; // Text síťové chyby
+		if ( ! mb_check_encoding( $errorMsg, 'UTF-8' ) ) {                  // Překódování systémové chyby Windows (CP1250) do UTF-8
+			$convertedErr = iconv( 'CP1250', 'UTF-8//IGNORE', $errorMsg );  // Konverze z Windows-1250 do Unicode (UTF-8)
+			if ( $convertedErr !== false ) {                                // Ověření úspěšné konverze znakové sady
+				$errorMsg = $convertedErr;                                  // Použití překódované UTF-8 zprávy
+			}
+		}
 		// Vyčistíme text chyby od zbytečné omáčky PHP
-		$cleanError = preg_replace('/^file_get_contents\(.*?\): /', '', $errorMsg);
-		$ollamaStatus = "❌ Nedostupné - " . htmlspecialchars($cleanError);
-		$ollamaClass = "error";
+		$cleanError = (string) preg_replace( '/^file_get_contents\(.*?\): /', '', $errorMsg ); // Odstranění prefixu funkce PHP
+		$ollamaStatus = "❌ Nedostupné (URL: " . $ollamaTargetHtml . ") - " . htmlspecialchars( $cleanError, ENT_QUOTES, 'UTF-8' ); // Výpis URL i překódované chyby
+		$ollamaClass = "error";                                             // Červená CSS třída pro síťovou chybu
 	}
 }
 
@@ -327,7 +349,7 @@ if ( $_SERVER['REQUEST_METHOD'] === 'POST' AND $ragAction === 'index_sample' ) {
 					SQLSRV_PHPTYPE_STRING( SQLSRV_ENC_BINARY ),
 					SQLSRV_SQLTYPE_VARBINARY( 'max' )
 				],
-				$meta['embedding_id']                                       // Primární klíč aktualizovaného řádku
+				$meta['embedding_id']                                       // Primární klíč aktualizovaného řádků
 			];
 
 			$stmtUpd = sqlsrv_query( $connIdx, $sqlUpdate, $updateParams ); // Zápis vektoru do dbo.mcp_embedding
@@ -417,6 +439,7 @@ if ( $ollamaClass === 'ok' ) {                                              // D
 		]
 	] );
 	$tagsUrl = $ollamaUrl . '/api/tags';                                    // Endpoint se seznamem lokálně stažených modelů
+	error_clear_last();                                                     // Vyčištění předchozího varování PHP před voláním /api/tags
 	$tagsResp = @file_get_contents( $tagsUrl, false, $tagsContext );        // Načtení seznamu modelů z Ollamy
 	if ( $tagsResp !== false ) {                                            // Zpracování JSON odpovědi z /api/tags
 		$tagsData = json_decode( $tagsResp, true );                         // Dekódování seznamu modelů
@@ -460,20 +483,30 @@ if ( $ollamaClass === 'ok' ) {                                              // D
 		}
 	} else {                                                                // Selhalo načtení seznamu modelů
 		$ragHasCriticalError = true;                                        // Nelze ověřit přítomnost modelu
+		$tagsErrLast = error_get_last();                                    // Načtení detailu chyby při čtení /api/tags
+		$tagsErrMsg = is_array( $tagsErrLast ) ? (string) ( $tagsErrLast['message'] ?? '' ) : ''; // Surový text chyby streamu
+		if ( $tagsErrMsg !== '' AND ! mb_check_encoding( $tagsErrMsg, 'UTF-8' ) ) { // Překódování chyby Windows (CP1250) do UTF-8
+			$tagsErrConv = iconv( 'CP1250', 'UTF-8//IGNORE', $tagsErrMsg ); // Konverze hlášení z kódování Windows-1250
+			if ( $tagsErrConv !== false ) {                                 // Ověření úspěšné konverze znakové sady
+				$tagsErrMsg = $tagsErrConv;                                 // Použití překódované UTF-8 zprávy
+			}
+		}
+		$tagsErrClean = ( $tagsErrMsg !== '' ) ? ( ' (' . (string) preg_replace( '/^file_get_contents\(.*?\): /', '', $tagsErrMsg ) . ')' ) : ''; // Očištěný detail chyby
 		$ragChecks[] = [                                                    // Zápis chyby endpointu /api/tags
 			'name'   => 'Model v Ollamě (/api/tags)',
 			'class'  => 'error',
 			'status' => '❌ Nelze načíst /api/tags',
-			'detail' => 'Endpoint /api/version odpověděl, ale /api/tags selhal.'
+			'detail' => 'Endpoint /api/version odpověděl, ale ' . $tagsUrl . ' selhal' . $tagsErrClean . '.' // Detail s URL a příčinou chyby
 		];
 	}
 } else {                                                                    // Ollama API je nedostupné
 	$ragHasCriticalError = true;                                            // Bez Ollamy nemůže indexování běžet
+	$ragOllamaDetail = ( $ollamaUrl !== '' ) ? ( 'Nejprve zprovozněte spojení na ' . $ollamaUrl . '.' ) : "Nejprve nastavte platnou adresu v config['mcp']['ollama_url']."; // Upřesnění postupu při nedostupné Ollamě
 	$ragChecks[] = [                                                        // Zápis přeskočené kontroly /api/tags
 		'name'   => 'Model v Ollamě (/api/tags)',
 		'class'  => 'error',
 		'status' => '❌ Ollama nedostupná',
-		'detail' => 'Nejprve zprovozněte spojení na ' . $ollamaUrl . '.'    // Odkaz na cílovou adresu Ollamy
+		'detail' => $ragOllamaDetail                                        // Odkaz na cílovou adresu Ollamy nebo chybějící konfiguraci
 	];
 }
 
@@ -1168,6 +1201,15 @@ $ragSyncTemplateSql = implode( "\n", [                                      // S
 		<div class="status-box">
 			<p><strong>Stav autentizace DB:</strong> <span class="<?php echo $dbClass; ?>"><?php echo htmlspecialchars($dbStatus); ?></span></p>
 			<p><strong>Stav Ollama API:</strong> <span class="<?php echo $ollamaClass; ?>"><?php echo $ollamaStatus; ?></span></p>
+			<p><strong>Ollama URL:</strong> <?php
+				if ( ! $ollamaHasKey ) {                                            // Chybějící klíč ollama_url v rcfg souboru
+					echo '<code>' . htmlspecialchars( $ollamaUrl, ENT_QUOTES, 'UTF-8' ) . '</code> <span class="warn">(výchozí — klíč <code>ollama_url</code> v <code>rcfg_' . htmlspecialchars( $ragHostSafe, ENT_QUOTES, 'UTF-8' ) . '.php</code> chybí)</span>'; // Výpis výchozí adresy s upozorněním
+				} elseif ( $ollamaUrlRaw === '' ) {                                 // Prázdný klíč ollama_url v konfiguraci
+					echo '<span class="error">(prázdná hodnota v <code>rcfg_' . htmlspecialchars( $ragHostSafe, ENT_QUOTES, 'UTF-8' ) . '.php</code>)</span>'; // Hlášení prázdné hodnoty v rcfg souboru
+				} else {                                                            // Explicitně zadaná adresa v rcfg souboru
+					echo '<code>' . htmlspecialchars( $ollamaUrlRaw, ENT_QUOTES, 'UTF-8' ) . '</code>'; // Výpis přesné hodnoty parametru ollama_url
+				}
+			?></p>
 			<p><strong>Stav RAG indexování:</strong> <span class="<?php echo htmlspecialchars( $ragSummaryClass, ENT_QUOTES, 'UTF-8' ); ?>">
 				<?php echo htmlspecialchars( $ragSummaryStatus, ENT_QUOTES, 'UTF-8' ); ?>
 			</span></p>

@@ -3,12 +3,16 @@ declare(strict_types=1);
 
 /**
  * RamsesMcp - McpRagClient.php
- * Verze: 1.0 (21.12.2026)
+ * Verze: 1.1 (23.12.2026)
  *
  * ARCHITEKTONICKÝ KONTEXT (PRO AI):
  * Sdílený klient pro výpočet embedding vektorů přes lokální Ollama API (/api/embed)
  * a pro rychlé vektorové operace (L2 normalizace, binární balení do VARBINARY,
  * skalární součin a sloučení žebříčků metodou Reciprocal Rank Fusion).
+ *
+ * ZMĚNY:
+ * 23.12.2026 - Doplněno vyčištění předchozí chyby přes error_clear_last() před /api/embed
+ *              a podmíněné překódování systémové chybové zprávy z Windows-1250 do UTF-8.
  *
  * NÁVAZNOSTI:
  * - Používá CLI indexer (rag_indexer.php) i MCP nástroj (tools/mcp_tool_search_rag.php).
@@ -108,11 +112,18 @@ class McpRagClient {
 		] );
 
 		$endpoint = $this->ollamaUrl . '/api/embed';                                // Cílová adresa nového embedding endpointu
+		error_clear_last();                                                         // Vyčištění předchozího varování PHP před HTTP voláním
 		$response = @file_get_contents( $endpoint, false, $context );               // Odeslání HTTP požadavku na server Ollama
 
 		if ( $response === false ) {                                                // Ošetření síťové chyby nebo timeoutu
 			$lastErr = error_get_last();                                            // Načtení detailu poslední chyby PHP streamu
 			$errMsg = is_array( $lastErr ) ? (string) ( $lastErr['message'] ?? 'Neznámá síťová chyba' ) : 'Neznámá síťová chyba'; // Text síťové chyby
+			if ( ! mb_check_encoding( $errMsg, 'UTF-8' ) ) {                        // Překódování systémové chyby Windows (CP1250) do UTF-8
+				$convertedErr = iconv( 'CP1250', 'UTF-8//IGNORE', $errMsg );        // Konverze chybové zprávy z kódování Windows-1250
+				if ( $convertedErr !== false ) {                                    // Ověření úspěšné konverze znakové sady
+					$errMsg = $convertedErr;                                        // Použití překódované UTF-8 zprávy
+				}
+			}
 			throw new Exception( "Nelze se připojit k Ollama API ({$endpoint}): {$errMsg}" ); // Vyhození výjimky při selhání spojení
 		}
 
